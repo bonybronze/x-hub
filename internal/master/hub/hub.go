@@ -113,8 +113,13 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, nodeID int64, ip str
 		ws.Close(websocket.StatusPolicyViolation, "handshake failed")
 		return
 	}
+	// 先登记再回复 welcome，保证被控端收到 welcome 时主控端已视其为在线。
 	h.register(c)
 	defer h.unregister(c)
+	if err := c.sendWelcome(hello); err != nil {
+		h.log.Warn("agent welcome failed", "node", nodeID, "err", err)
+		return
+	}
 	go c.writeLoop()
 	// 注册完成后再触发回调，确保回调中的 Request / State 能找到本连接。
 	if h.hooks.OnHello != nil {
@@ -123,7 +128,7 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, nodeID int64, ip str
 	c.readLoop()
 }
 
-// handshake 读取被控端的 hello 并回复 welcome，返回 hello 内容供注册后回调使用。
+// handshake 读取被控端的 hello 并落库运行信息，返回 hello 内容供注册后回复 welcome 与回调使用。
 func (c *conn) handshake() (protocol.Hello, error) {
 	var hello protocol.Hello
 	ctx, cancel := context.WithTimeout(c.ctx, helloTimeout)
@@ -145,6 +150,11 @@ func (c *conn) handshake() (protocol.Hello, error) {
 	c.state.Xray, c.state.Caps = hello.Xray, hello.Caps
 	c.xrayVer, c.caps = hello.Xray.Version, hello.Caps
 	c.lastTouch = time.Now()
+	return hello, nil
+}
+
+// sendWelcome 在连接登记后同步回复 welcome（此时 writeLoop 尚未启动，不会与其并发写）。
+func (c *conn) sendWelcome(hello protocol.Hello) error {
 	welcome := protocol.Welcome{ServerTime: time.Now().Unix(), Endpoint: c.hub.hooks.Endpoint()}
 	if c.hub.hooks.AckSeq != nil {
 		welcome.AckSeq = c.hub.hooks.AckSeq(c.nodeID)
@@ -153,10 +163,10 @@ func (c *conn) handshake() (protocol.Hello, error) {
 	wctx, wcancel := context.WithTimeout(c.ctx, writeTimeout)
 	defer wcancel()
 	if err := c.ws.Write(wctx, websocket.MessageText, msg); err != nil {
-		return hello, err
+		return err
 	}
 	c.hub.log.Info("agent connected", "node", c.nodeID, "ip", c.state.IP, "agent", hello.AgentVersion, "xray", hello.Xray.Version)
-	return hello, nil
+	return nil
 }
 
 func (c *conn) readLoop() {
