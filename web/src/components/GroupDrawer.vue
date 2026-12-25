@@ -149,7 +149,8 @@ function save() {
         <div @dragover.prevent @drop.prevent="onDrop">
           <a-select
             v-model:value="form.proxies"
-            v-model:open="selectOpen"
+            :open="selectOpen"
+            @dropdown-visible-change="(v: boolean) => (selectOpen = v)"
             mode="multiple"
             :options="memberOptions"
             placeholder="不添加固定成员"
